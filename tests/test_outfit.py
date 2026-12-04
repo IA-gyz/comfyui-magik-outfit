@@ -332,8 +332,26 @@ class PresetTests(unittest.TestCase):
         sm = oc.preset_to_slot_map({"tags": "hoodie, jeans, sneakers"}, pieces, attire)
         self.assertEqual(sm, {"top": "top_hoodie", "bottom": "bottom_jeans", "footwear": "footwear_sneakers"})
         # a tag from the attire pools but not in any piece becomes a tag-only entry in the mapped slot
-        sm = oc.preset_to_slot_map({"tags": "raincoat, pantyhose"}, pieces, attire)
-        self.assertEqual(sm, {"top": {"tags": "raincoat"}, "legwear": {"tags": "pantyhose"}})
+        sm = oc.preset_to_slot_map({"tags": "raincoat"}, pieces, attire)
+        self.assertEqual(sm, {"top": {"tags": "raincoat"}})
+        # a pool tag whose word is a synonym of a piece tag selects that piece
+        sm = oc.preset_to_slot_map({"tags": "pantyhose"}, pieces, attire)
+        self.assertEqual(sm, {"legwear": "legwear_kneesocks"})
+        # word-level matching: "miniskirt" shares "skirt" with the pleated skirt, "gown" is a
+        # synonym of sundress, "coat" of jacket, "thigh boots" shares the stem "boot" with boots
+        sm = oc.preset_to_slot_map(
+            {"tags": "black thighhighs, miniskirt, red cabbie hat"}, pieces, attire)
+        self.assertEqual(sm, {"legwear": "legwear_kneesocks", "bottom": "bottom_pleated_skirt",
+                              "headwear": "headwear_beret"})
+        sm = oc.preset_to_slot_map({"tags": "evening gown, black high heels"}, pieces, attire)
+        self.assertEqual(sm, {"onepiece": "onepiece_sundress",
+                              "footwear": {"tags": "black high heels"}})
+        sm = oc.preset_to_slot_map({"tags": "white shirt, coat, thigh boots"}, pieces, attire)
+        self.assertEqual(sm, {"top": "top_blouse", "outerwear": "outerwear_jacket",
+                              "footwear": "footwear_boots"})
+        # color words alone do not match pieces ("black" must not select "black kneehighs")
+        sm = oc.preset_to_slot_map({"tags": "black high heels"}, pieces, attire)
+        self.assertEqual(sm, {"footwear": {"tags": "black high heels"}})
         # tags in neither pieces nor pools are skipped
         sm = oc.preset_to_slot_map({"tags": "1girl, looking at viewer, smile"}, pieces, attire)
         self.assertEqual(sm, {})

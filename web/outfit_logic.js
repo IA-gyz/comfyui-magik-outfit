@@ -300,26 +300,92 @@ export function attireToSlotMap(slotTags, pieces, rng) {
   return out;
 }
 
-// Turns a clothing preset's tag list into a {slot: pieceId | {tags}} map: a tag found in a
-// piece's tags selects the piece, a tag from the attire pools becomes a tag-only entry in the
-// matching slot, anything else is skipped. A one-piece garment drops top/bottom.
+// Color words name the shade, not the garment, so they are excluded from word-level matching
+// ("black high heels" must not match "black kneehighs"); exact tag matches are unaffected.
+const COLOR_WORDS = new Set([
+  "aqua", "amber", "azure", "beige", "black", "blonde", "blue", "bronze", "brown", "colorless",
+  "coral", "cream", "cyan", "dark", "emerald", "gold", "golden", "gray", "green", "grey", "indigo",
+  "ivory", "khaki", "lavender", "light", "lime", "magenta", "maroon", "mint", "multicolored", "navy",
+  "olive", "orange", "pale", "peach", "pink", "platinum", "purple", "red", "rose", "ruby", "salmon",
+  "silver", "tan", "teal", "turquoise", "violet", "white", "yellow",
+]);
+
+function wordsOf(text) {
+  return String(text ?? "").replaceAll("_", " ").toLowerCase()
+    .split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+}
+
+function stem(w) {
+  return w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w;
+}
+
+function wordMatch(a, b) {
+  a = stem(a); b = stem(b);
+  if (a === b) return true;
+  // substring only for longer words, so "high" does not match "kneehighs"
+  return a.length >= 5 && b.length >= 5 && (a.includes(b) || b.includes(a));
+}
+
+// Turns a clothing preset's tag list into a {slot: pieceId | {tags}} map. Pass 1: a tag found
+// in a piece's tags selects the piece. Pass 2: remaining tags match word by word - a word shared
+// with a piece's tags/label (stemmed, e.g. "skirt" in "miniskirt") or in attire's synonyms
+// (e.g. "gown" -> sundress) selects the best-scoring piece whose slot is still free. Pass 3: a
+// tag from the attire pools that matched no piece becomes a tag-only entry in its slot; anything
+// else is skipped. A one-piece garment drops top/bottom.
 export function presetToSlotMap(preset, pieces, attire) {
   const pools = attire?.slots ?? {};
+  const synonyms = attire?.synonyms ?? {};
   const poolSlot = {};
   for (const [pool, tags] of Object.entries(pools)) {
     const slot = ATTIRE_SLOT_MAP[pool] ?? pool;
     for (const t of tags) poolSlot[tagKey(t)] = slot;
   }
+  const pieceList = [...pieces.values()];
+  const pieceByTag = {};
+  const pieceWords = {};
+  for (const p of pieceList) {
+    for (const t of String(p.tags ?? "").split(",")) {
+      const key = tagKey(t);
+      if (key && !(key in pieceByTag)) pieceByTag[key] = p;
+    }
+    pieceWords[p.id] = new Set([...wordsOf(p.tags), ...wordsOf(p.label)]);
+  }
+  const synPiece = {};
+  for (const [word, tag] of Object.entries(synonyms)) {
+    const target = pieceByTag[tag];
+    if (target) synPiece[word] = target;
+  }
+  const tags = String(preset?.tags ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   const out = {};
-  for (const raw of String(preset?.tags ?? "").split(",")) {
-    const tag = raw.trim();
-    if (!tag) continue;
+  const remaining = [];
+  for (const tag of tags) {
+    const piece = pieceByTag[tagKey(tag)];
+    if (piece) out[piece.slot] = piece.id;
+    else remaining.push(tag);
+  }
+  for (const tag of remaining) {
+    const tagWords = wordsOf(tag);
+    let best = null, bestScore = 0;
+    for (const p of pieceList) {
+      if (p.slot in out) continue;
+      let score = 0;
+      const words = pieceWords[p.id];
+      for (const w of tagWords) {
+        if (COLOR_WORDS.has(w)) continue;
+        if (synPiece[w]?.id === p.id) score += 2;
+        else if ([...words].some((q) => wordMatch(w, q))) score += 1;
+      }
+      if (score > bestScore) { best = p; bestScore = score; }
+    }
+    if (best) { out[best.slot] = best.id; continue; }
     const key = tagKey(tag);
-    const piece = [...pieces.values()].find(
-      (p) => String(p.tags ?? "").split(",").map(tagKey).includes(key));
-    if (piece) { out[piece.slot] = piece.id; continue; }
-    const slot = poolSlot[key];
-    if (slot) out[slot] = { tags: tag };
+    let slot = poolSlot[key];
+    if (!slot) {
+      // color-prefixed pool tags ("black high heels") still classify via the core tag
+      const core = key.split(/[^a-z0-9]+/).filter((w) => w && !COLOR_WORDS.has(w)).join(" ");
+      if (core && core !== key) slot = poolSlot[core];
+    }
+    if (slot && !(slot in out)) out[slot] = { tags: tag };
   }
   if ("onepiece" in out) { delete out.top; delete out.bottom; }
   return out;

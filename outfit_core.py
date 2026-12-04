@@ -439,33 +439,103 @@ def random_state_text(catalog, source="catalog", seed=-1):
     return json.dumps({"v": 1, "outfit": rng.choice(ids), "overrides": {}}, ensure_ascii=False)
 
 
+# Color words name the shade, not the garment, so they are excluded from word-level
+# matching ("black high heels" must not match "black kneehighs"); exact tag matches
+# are unaffected ("white shirt" still selects the blouse in pass 1).
+_COLOR_WORDS = frozenset("""
+aqua amber azure beige black blonde blue bronze brown colorless coral cream cyan dark
+emerald gold golden gray green grey indigo ivory khaki lavender light lime magenta maroon
+mint multicolored navy olive orange pale peach pink platinum purple red rose ruby salmon
+silver tan teal turquoise violet white yellow
+""".split())
+
+
+def _words(text):
+    return [w for w in re.split(r"[^a-z0-9]+", _tag_key(text)) if len(w) >= 3]
+
+
+def _stem(word):
+    return word[:-1] if len(word) > 3 and word.endswith("s") else word
+
+
+def _word_match(a, b):
+    a, b = _stem(a), _stem(b)
+    if a == b:
+        return True
+    # substring only for longer words, so "high" does not match "kneehighs"
+    return len(a) >= 5 and len(b) >= 5 and (a in b or b in a)
+
+
 def preset_to_slot_map(preset, pieces, attire):
     """Turn a clothing preset's tag list into a {slot: piece_id | {"tags": tag}} map.
 
-    A tag that appears in a catalog piece's tags selects that piece (so it shows
-    in the preview); a tag from the attire pools becomes a tag-only entry in the
-    matching slot; anything else (character/pose words) is skipped. A one-piece
-    garment drops top/bottom, like the conflict rules.
+    Pass 1: a tag that appears in a catalog piece's tags selects that piece.
+    Pass 2: remaining tags are matched word by word - a word shared with a piece's
+    tags/label (stemmed, e.g. "skirt" in "miniskirt", "boot" in "thigh boots") or
+    listed in attire's synonyms (e.g. "gown" -> sundress) selects the best-scoring
+    piece whose slot is still free. Pass 3: a tag from the attire pools that matched
+    no piece becomes a tag-only entry in the matching slot; anything else
+    (character/pose words) is skipped. A one-piece garment drops top/bottom,
+    like the conflict rules.
     """
     pools = (attire or {}).get("slots") or {}
+    synonyms = (attire or {}).get("synonyms") or {}
     pool_slot = {}
     for pool, tags in pools.items():
         slot = ATTIRE_SLOT_MAP.get(pool, pool)
         for t in tags:
             pool_slot[_tag_key(t)] = slot
+    piece_list = list(pieces.values())
+    piece_by_tag = {}
+    piece_words = {}
+    for p in piece_list:
+        for t in str(p.get("tags", "")).split(","):
+            key = _tag_key(t)
+            if key:
+                piece_by_tag.setdefault(key, p)
+        piece_words[p["id"]] = set(_words(p.get("tags", ""))) | set(_words(p.get("label", "")))
+    syn_piece = {}
+    for word, tag in synonyms.items():
+        target = piece_by_tag.get(tag)
+        if target is not None:
+            syn_piece[word] = target
+    tags = [raw.strip() for raw in str(preset.get("tags", "")).split(",") if raw.strip()]
     out = {}
-    for raw in str(preset.get("tags", "")).split(","):
-        tag = raw.strip()
-        if not tag:
-            continue
-        key = _tag_key(tag)
-        piece = next((p for p in pieces.values()
-                      if key in {_tag_key(t) for t in p.get("tags", "").split(",")}), None)
+    remaining = []
+    for tag in tags:
+        piece = piece_by_tag.get(_tag_key(tag))
         if piece is not None:
             out[piece["slot"]] = piece["id"]
+        else:
+            remaining.append(tag)
+    for tag in remaining:
+        tag_words = _words(tag)
+        best, best_score = None, 0
+        for p in piece_list:
+            if p["slot"] in out:
+                continue
+            score = 0
+            words = piece_words[p["id"]]
+            for w in tag_words:
+                if w in _COLOR_WORDS:
+                    continue
+                if syn_piece.get(w) is p:
+                    score += 2
+                elif any(_word_match(w, q) for q in words):
+                    score += 1
+            if score > best_score:
+                best, best_score = p, score
+        if best is not None:
+            out[best["slot"]] = best["id"]
             continue
+        key = _tag_key(tag)
         slot = pool_slot.get(key)
-        if slot:
+        if slot is None:
+            # color-prefixed pool tags ("black high heels") still classify via the core tag
+            core = " ".join(w for w in re.split(r"[^a-z0-9]+", key) if w and w not in _COLOR_WORDS)
+            if core and core != key:
+                slot = pool_slot.get(core)
+        if slot and slot not in out:
             out[slot] = {"tags": tag}
     if "onepiece" in out:
         out.pop("top", None)
@@ -497,7 +567,7 @@ class Snapshot:
         self.pieces = pieces      # OrderedDict id -> piece (with 'source')
         self.outfits = outfits    # OrderedDict id -> outfit (with 'source')
         self.warnings = warnings
-        self.attire = attire      # {"slots": {pool: [tag, ...]}, "vocabulary": [...]} or None
+        self.attire = attire      # {"slots": {pool: [tag, ...]}, "vocabulary": [...], "synonyms": {word: tag}} or None
         self.presets = presets or []  # clothing presets from data/presets.json
 
 
@@ -644,18 +714,24 @@ class Catalog:
         if not isinstance(data, dict):
             warnings.append("attire.json ignored: expected a JSON object")
             return None
-        slots, vocabulary = {}, []
+        slots, vocabulary, synonyms = {}, [], {}
         for key, value in data.items():
             if key == "vocabulary":
                 if isinstance(value, list):
                     vocabulary = [t.strip() for t in value if isinstance(t, str) and t.strip()]
+                continue
+            if key == "synonyms":
+                if isinstance(value, dict):
+                    for word, tag in value.items():
+                        if isinstance(word, str) and word.strip() and isinstance(tag, str) and tag.strip():
+                            synonyms[_tag_key(word)] = _tag_key(tag)
                 continue
             if isinstance(value, list):
                 slots[key] = [t.strip() for t in value if isinstance(t, str) and t.strip()]
         if not slots:
             warnings.append("attire.json ignored: no slot pools found")
             return None
-        return {"slots": slots, "vocabulary": vocabulary}
+        return {"slots": slots, "vocabulary": vocabulary, "synonyms": synonyms}
 
     @staticmethod
     def _clean_piece(raw, source, selectable, warnings):

@@ -53,6 +53,11 @@ def main():
                     if key == "vocabulary":
                         if not isinstance(value, list) or not all(isinstance(t, str) for t in value):
                             errors.append("attire.json: 'vocabulary' must be a list of strings")
+                    elif key == "synonyms":
+                        if not isinstance(value, dict) or not all(
+                                isinstance(w, str) and w.strip() and isinstance(t, str) and t.strip()
+                                for w, t in value.items()):
+                            errors.append("attire.json: 'synonyms' must map non-empty words to non-empty tags")
                     elif not isinstance(value, list) or not all(isinstance(t, str) and t.strip() for t in value):
                         errors.append(f"attire.json: pool '{key}' must be a list of non-empty strings")
                 for required in ("top", "bottom", "uniform", "traditional"):
