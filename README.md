@@ -54,7 +54,13 @@ traits, preview image) from [Comfyui-Anima-Tools](https://github.com/nregret/Com
 (MIT, (c) nregret). The picker's **Presets** tab browses them with search (name/tags, EN+ZH),
 category chips, sorting and paging; preview images are referenced from the author's CDN
 (jsDelivr `Dressing-doll` repo) rather than bundled. Clicking a preset maps its tags onto
-catalog pieces where possible (`preset_to_slot_map`) and tag-only slots otherwise.
+catalog pieces (`preset_to_slot_map`): first by exact tag, then word by word - a word shared
+with a piece's tags/label (stemmed, so "miniskirt" matches the pleated skirt, "thigh boots"
+matches the boots) or listed in the `synonyms` table of `data/attire.json` (so "gown" maps to
+the sundress, "coat" to the jacket; color words never match, so "black high heels" does not
+pick the black kneehighs). A tag from the attire pools that matches no piece - with or without
+its color words ("black high heels" -> the `shoes` pool) - becomes a tag-only slot; anything
+else (character/pose words) is skipped.
 
 ## Favorites and My presets
 Favorites are stored on the server in `<user dir>/magik_outfit/favorites.json` (per kind
