@@ -1,0 +1,58 @@
+Third-party notices
+===================
+
+This pack bundles data and code derived from other projects, and references
+images that are not bundled. This file credits them.
+
+1. Comfyui-Anima-Tools - https://github.com/nregret/Comfyui-Anima-Tools
+   Copyright (c) nregret
+
+   The preset catalog data (data/presets.json: names, tags, categories,
+   traits) was converted from that project's js/clothing_data.js, and the
+   attire tag pools (data/attire.json) from js/danbooru_attire_data.json.
+   Parts of the project are also ported here: the favorites model, the
+   gallery popup shell (its layout follows the project's selector popup) and
+   the i18n approach (t() keyed by the English source string).
+
+   The project declares the MIT license in its README ("本项目以 MIT 协议开源",
+   with an MIT badge) but ships no LICENSE file; the standard MIT permission
+   text applies:
+
+   --------------------------------------------------------------------------
+
+   MIT License
+
+   Permission is hereby granted, free of charge, to any person obtaining a
+   copy of this software and associated documentation files (the "Software"),
+   to deal in the Software without restriction, including without limitation
+   the rights to use, copy, modify, merge, publish, distribute, sublicense,
+   and/or sell copies of the Software, and to permit persons to whom the
+   Software is furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+   FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+   DEALINGS IN THE SOFTWARE.
+
+2. Preset preview images - referenced, not bundled
+   ------------------------------------------------
+   The 430 preset preview images are hot-linked from the authors' own
+   repositories through jsDelivr and are NOT distributed with this pack; all
+   rights remain with their authors. The URLs are pinned to immutable commits
+   (verified 2026-12-21: every referenced image is present at these commits):
+
+   - 374 images: https://github.com/nregret/Dressing-doll
+     (a fork of https://github.com/1nten/Dressing-doll)
+     pinned at 37687f5944ba7bad61b1bce9aeb8165cd764ea41
+   - 56 images: https://github.com/hayde0096/Kisegaeningyou
+     pinned at 6e683fc70115959088c13bd13d8b1e5d5bc3c692
+
+   Neither image repository ships a license file (the GitHub API reports
+   license: null for both). If you are an author and want these references
+   removed or changed, please open an issue.

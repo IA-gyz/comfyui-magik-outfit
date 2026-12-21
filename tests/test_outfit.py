@@ -13,6 +13,7 @@ import re
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 
 from PIL import Image, ImageChops
@@ -100,6 +101,14 @@ class ParseStateTests(unittest.TestCase):
         self.assertEqual(oc.parse_state(text),
                          ("school_01", {"top": "top_hoodie", "legwear": None}))
         self.assertEqual(oc.parse_state('{"outfit": 5, "overrides": []}'), (None, {}))
+
+    def test_version_marker_is_ignored(self):
+        # "v" is a format marker, not a gate: an unknown or future version still parses,
+        # so a newer/older picker never silently drops the user's selection
+        self.assertEqual(oc.parse_state('{"v":999,"outfit":"school_01","overrides":{}}'),
+                         ("school_01", {}))
+        self.assertEqual(oc.parse_state('{"v":"x","overrides":{"top":"top_hoodie"}}'),
+                         (None, {"top": "top_hoodie"}))
 
 
 class ResolveTests(unittest.TestCase):
@@ -710,6 +719,18 @@ class FavoritesMyPresetsTests(unittest.TestCase):
         self.assertEqual(len(loaded["items"]), 2)
         self.assertIsNone(loaded["items"][0]["cover_url"])
 
+    def test_my_presets_refuses_broken_file(self):
+        os.makedirs(os.path.join(self.cat.user_dir, "my_presets"), exist_ok=True)
+        path = os.path.join(self.cat.user_dir, "my_presets", "my_presets.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{truncated")
+        with self.assertRaises(oc.CatalogError):
+            self.cat.save_my_presets([{"name": "A", "tags": "x"}])
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "{truncated")  # untouched
+        # but reading a broken file degrades to an empty list instead of failing
+        self.assertEqual(self.cat.load_my_presets()["items"], [])
+
     def test_my_preset_covers(self):
         webp = b"RIFF" + b"\x00" * 4 + b"WEBP" + b"\x00" * 32
         name = self.cat.save_my_preset_cover(webp)
@@ -721,10 +742,14 @@ class FavoritesMyPresetsTests(unittest.TestCase):
         # traversal / wrong names never resolve
         for bad_name in ("../../favorites.json", "abc.webp", "../covers/x.webp", ".."):
             self.assertIsNone(self.cat.find_my_preset_cover(bad_name))
-        # a referenced cover survives a save; an unreferenced one is pruned
+        # a referenced cover survives a save; a just-uploaded orphan also survives (grace
+        # window: another tab may still be mid-upload); an aged orphan is pruned
         self.cat.save_my_presets([{"id": "mp_a", "name": "A", "tags": "x", "cover": name}])
         self.assertIsNotNone(self.cat.find_my_preset_cover(name))
         orphan = self.cat.save_my_preset_cover(webp)
+        self.cat.save_my_presets([{"id": "mp_a", "name": "A", "tags": "x", "cover": name}])
+        self.assertIsNotNone(self.cat.find_my_preset_cover(orphan), "a fresh cover must survive")
+        os.utime(self.cat.find_my_preset_cover(orphan), (0, 0))  # age it past the grace window
         self.cat.save_my_presets([{"id": "mp_a", "name": "A", "tags": "x", "cover": name}])
         self.assertIsNone(self.cat.find_my_preset_cover(orphan))
         self.assertIsNotNone(self.cat.find_my_preset_cover(name))
@@ -738,6 +763,16 @@ class FavoritesMyPresetsTests(unittest.TestCase):
         with self.assertRaises(oc.CatalogError):
             cat.save_my_preset_cover(b"RIFF\x00\x00\x00\x00WEBP" + b"\x00" * 8)
 
+    def test_reads_do_not_create_directories(self):
+        # the GET-side reads must not create user directories as a side effect
+        loaded = self.cat.load_my_presets()
+        self.assertEqual((loaded["available"], loaded["items"]), (True, []))
+        self.assertIsNone(self.cat.find_my_preset_cover("whatever.webp"))
+        self.assertFalse(os.path.exists(os.path.join(self.cat.user_dir, "my_presets")))
+        # a write still creates them
+        self.cat.save_my_presets([{"name": "A", "tags": "x"}])
+        self.assertTrue(os.path.isdir(os.path.join(self.cat.user_dir, "my_presets", "covers")))
+
 
 class FavoritesRoutesTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -747,7 +782,9 @@ class FavoritesRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.cat, self.tmp = fresh_catalog()
         routes = web.RouteTableDef()
         outfit_routes.add_routes(routes, self.cat)
-        app = web.Application()
+        # ComfyUI raises the aiohttp default body limit (server.py: client_max_size=max_upload_size);
+        # None here lets the route handler enforce the 4 MB cover limit itself
+        app = web.Application(client_max_size=None)
         app.add_routes(routes)
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
@@ -776,6 +813,9 @@ class FavoritesRoutesTests(unittest.IsolatedAsyncioTestCase):
         cover = (await r.json())["cover"]
         r = await self.client.post("/magik/outfit/mypresets/cover", data=b"PNG....")
         self.assertEqual(r.status, 400)
+        r = await self.client.post("/magik/outfit/mypresets/cover", data=b"x" * (4 * 1024 * 1024 + 1))
+        self.assertEqual(r.status, 413)
+        self.assertEqual((await r.json())["error"], "expected a WebP image up to 4 MB")
         r = await self.client.post("/magik/outfit/mypresets", json={"items": [{"id": "mp_x", "name": "X", "tags": "boots", "cover": cover}]})
         self.assertEqual(r.status, 200)
         self.assertEqual((await r.json())["items"][0]["cover_url"], f"/magik/outfit/mypresets/cover/{cover}")
@@ -934,7 +974,10 @@ class NodeTests(unittest.TestCase):
     def test_schema(self):
         s = self.node.GET_SCHEMA()
         self.assertEqual((s.node_id, s.category), ("Magik.Outfit", "Magik/Prompt"))
-        self.assertEqual([i.id for i in s.inputs], ["state", "format", "separator", "prefix"])
+        # optional inputs are part of the schema too (they only mean "need not be connected")
+        self.assertEqual([i.id for i in s.inputs],
+                         ["state", "format", "separator", "prefix", "random_source", "randomize", "seed"])
+        self.assertEqual([i.optional for i in s.inputs], [False, False, False, False, True, True, True])
         self.assertTrue(s.inputs[0].socketless)
         self.assertEqual(s.inputs[1].options, ["tags", "natural", "both"])
         self.assertEqual([o.id for o in s.outputs], ["outfit", "image", "selection"])
@@ -959,6 +1002,17 @@ class NodeTests(unittest.TestCase):
         junk = self.node.execute(state="not json", format="tags", separator=", ", prefix="")
         self.assertEqual(junk.result[0], "")
 
+    def test_image_output_is_flattened_on_gray(self):
+        # the composite canvas is transparent RGBA; the IMAGE output flattens it onto neutral
+        # gray, so the corners (pure canvas) are ~0.5 in every channel instead of black
+        out = self.node.execute(state=self.pkg.magik_outfit.DEFAULT_STATE, format="tags",
+                                separator=", ", prefix="")
+        img = out.result[1]
+        height, width = img.shape[1], img.shape[2]
+        for y, x in ((0, 0), (0, width - 1), (height - 1, 0), (height - 1, width - 1)):
+            for c in range(3):
+                self.assertAlmostEqual(float(img[0, y, x][c]), 128 / 255, delta=1e-3)
+
     def test_execute_survives_hostile_widget_values(self):
         import random
         rng = random.Random(3)
@@ -981,6 +1035,116 @@ class NodeTests(unittest.TestCase):
         nodes = asyncio.run(ext.get_node_list())
         self.assertEqual(nodes, [self.node])
         self.assertEqual(self.pkg.WEB_DIRECTORY, "./web")
+
+
+# ------------------------------------------------- queue-time prompt handler
+@unittest.skipUnless(HAVE_COMFY_API, "neither comfy_api nor tests/stubs importable")
+class PromptHandlerTests(unittest.TestCase):
+    """The queue-time randomize handler runs for every prompt: it must rewrite the state of
+    Magik.Outfit nodes with randomize on, record the draws and push them to the picker - and
+    leave prompts without such a node completely untouched (no empty extra_data/pnginfo)."""
+
+    @classmethod
+    def setUpClass(cls):
+        parent = os.path.dirname(PKG_DIR)
+        if parent not in sys.path:
+            sys.path.insert(0, parent)
+        cls.pkg = importlib.import_module(os.path.basename(PKG_DIR))
+        cls.mod = cls.pkg.magik_outfit
+
+    def setUp(self):
+        self.registered = []
+        self.synced = []
+        instance = types.SimpleNamespace(
+            add_on_prompt_handler=self.registered.append,
+            send_sync=lambda event, payload, client_id: self.synced.append((event, payload, client_id)),
+        )
+        server = types.ModuleType("server")
+        server.PromptServer = types.SimpleNamespace(instance=instance)
+        self._prev_server = sys.modules.get("server")
+        sys.modules["server"] = server
+        self.addCleanup(self._restore_server)
+        self.mod._register_prompt_handler()
+        self.assertEqual(len(self.registered), 1)
+        self.handler = self.registered[0]
+
+    def _restore_server(self):
+        if self._prev_server is None:
+            sys.modules.pop("server", None)
+        else:
+            sys.modules["server"] = self._prev_server
+
+    def _prompt(self, seed=42):
+        state = '{"v":1,"outfit":null,"overrides":{}}'
+        return {
+            "prompt": {
+                "7": {"class_type": "Magik.Outfit",
+                      "inputs": {"state": state, "randomize": True, "random_source": "catalog", "seed": seed}},
+                "8": {"class_type": "KSampler", "inputs": {"seed": 1}},
+            },
+            "client_id": "cid",
+            "extra_data": {"extra_pnginfo": {"workflow": {
+                "nodes": [{"id": 7, "type": "Magik.Outfit", "widgets_values": [state], "properties": {}}]}}},
+        }
+
+    def test_draws_record_and_push(self):
+        out = self.handler(self._prompt())
+        state_text = out["prompt"]["7"]["inputs"]["state"]
+        outfit_id, overrides = oc.parse_state(state_text)
+        snap = self.mod.CATALOG.get()
+        self.assertIn(outfit_id, snap.outfits)  # the catalog source draws a whole outfit
+        self.assertEqual(overrides, {})
+        expected = oc.resolve(snap.outfits.get(outfit_id), overrides, snap.pieces)
+        # recorded in the PNG metadata
+        rec = out["extra_data"]["extra_pnginfo"]["magik_outfit"]["7"]
+        self.assertEqual(rec, {"source": "catalog", "seed": 42, "state": state_text, "resolved": expected})
+        # and written into the saved workflow, so the draw survives a reload
+        wf_node = out["extra_data"]["extra_pnginfo"]["workflow"]["nodes"][0]
+        self.assertEqual(wf_node["widgets_values"][0], state_text)
+        self.assertEqual(wf_node["properties"]["magik_outfit_selection"],
+                         {"source": "catalog", "seed": 42, "slot_map": expected})
+        # the open picker was told about it
+        self.assertEqual(len(self.synced), 1)
+        event, payload, client_id = self.synced[0]
+        self.assertEqual(event, "magik.outfit_resolved")
+        self.assertEqual(payload["nodes"]["7"]["state"], state_text)
+        self.assertEqual(client_id, "cid")
+
+    def test_fixed_seed_is_reproducible(self):
+        first = json.loads(self.handler(self._prompt(seed=7))["prompt"]["7"]["inputs"]["state"])
+        second = json.loads(self.handler(self._prompt(seed=7))["prompt"]["7"]["inputs"]["state"])
+        self.assertEqual(first, second)
+
+    def test_prompts_without_a_randomizing_node_are_untouched(self):
+        plain = {"prompt": {"1": {"class_type": "KSampler", "inputs": {"seed": 3}}}}
+        out = self.handler(plain)
+        self.assertNotIn("extra_data", out)  # no empty containers added to unrelated prompts
+        off = {"prompt": {"2": {"class_type": "Magik.Outfit",
+                                "inputs": {"state": '{"v":1,"outfit":null,"overrides":{}}', "randomize": False}}}}
+        out2 = self.handler(off)
+        self.assertEqual(out2, off)
+        self.assertNotIn("extra_data", out2)
+        self.assertEqual(self.synced, [])  # nothing drawn, nothing pushed
+
+    def test_hostile_payloads_never_raise(self):
+        magik = {"class_type": "Magik.Outfit"}
+        payloads = [
+            {},
+            {"prompt": None},
+            {"prompt": []},
+            {"prompt": {"1": None}},
+            {"prompt": {"1": dict(magik)}},                                   # no inputs at all
+            {"prompt": {"1": {**magik, "inputs": {"randomize": True}}}},     # no state/seed
+            {"prompt": {"1": {**magik, "inputs": {"randomize": True, "seed": "junk"}}}},
+            {"prompt": {"1": {**magik, "inputs": {"randomize": True, "seed": None, "random_source": "bogus"}}}},
+            {"prompt": {"1": {**magik, "inputs": {"randomize": "yes", "seed": 7}}}, "extra_data": "not a dict"},
+            {"prompt": {"1": {**magik, "inputs": {"randomize": True, "seed": 7}}},
+             "extra_data": {"extra_pnginfo": []}},
+            {"prompt": {"1": {**magik, "inputs": {"randomize": True, "seed": 7}}},
+             "extra_data": {"extra_pnginfo": {"workflow": {"nodes": [{"id": 99}]}}}},  # no matching workflow node
+        ]
+        for payload in payloads:
+            self.assertIsInstance(self.handler(payload), dict)
 
 
 if __name__ == "__main__":

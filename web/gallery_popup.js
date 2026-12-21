@@ -4,37 +4,25 @@
 // (All / Favorites / Selected), collapsible filter panel, toolbar with sort +
 // search + active-filter chips, paged card grid, detail panel, footer with Apply.
 import { t } from "./i18n.js";
+import { el } from "./dom.js";
 
 const PAGE_SIZE = 24;
 
-function el(doc, tag, props = {}, children = []) {
-  const node = doc.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k === "class") node.className = v;
-    else if (k === "text") node.textContent = v;
-    else if (k.startsWith("on")) node.addEventListener(k.slice(2).toLowerCase(), v);
-    else node.setAttribute(k, v === true ? "" : String(v));
-  }
-  for (const c of [].concat(children)) if (c) node.append(c);
-  return node;
-}
-
-function copyText(doc, text) {
-  const done = () => {};
+async function copyText(doc, text) {
   try {
-    if (doc.defaultView?.navigator?.clipboard?.writeText) {
-      doc.defaultView.navigator.clipboard.writeText(text).then(done, done);
+    const clip = doc.defaultView?.navigator?.clipboard;
+    if (clip?.writeText) {
+      await clip.writeText(text);
       return true;
     }
-  } catch { /* fall through */ }
+  } catch { /* fall through to the legacy path */ }
   try {
     const ta = el(doc, "textarea", { text });
     doc.body.append(ta);
     ta.select();
-    doc.execCommand?.("copy");
+    const ok = doc.execCommand?.("copy");
     ta.remove();
-    return true;
+    return ok === true;  // execCommand reports success; anything else is a failure
   } catch { return false; }
 }
 
@@ -92,6 +80,11 @@ export function openGallery({ doc, adapters, favStore, random = Math.random, onA
     let items = active.data();
     if (rail === "fav") items = items.filter((x) => favStore.isFav(active.keyOf(x)));
     else if (rail === "selected") items = items.filter((x) => selectedKeys.get(active.kind) === active.keyOf(x) || active.isSelected(x));
+    // the Favorites rail's group chips live in filterValues.__group (not in active.filters())
+    if (rail === "fav" && filterValues.__group) {
+      const gid = filterValues.__group;
+      items = items.filter((x) => (favStore.groupIdsOf?.(active.keyOf(x)) || []).includes(gid));
+    }
     for (const [fid, val] of Object.entries(filterValues)) {
       if (!val) continue;
       const section = active.filters().find((f) => f.id === fid);
@@ -262,7 +255,11 @@ export function openGallery({ doc, adapters, favStore, random = Math.random, onA
       active.previewOf(item) ? el(doc, "img", { class: "mg-detail-img", src: active.previewOf(item), alt: active.titleOf(item) }) : null,
       el(doc, "div", { class: "mg-detail-label", text: t("Prompt tags") }),
       el(doc, "div", { class: "mg-detail-tags", "data-role": "mg-tags", text: tags || "-",
-        title: t("Click to copy"), onClick: () => { if (tags && copyText(doc, tags)) setStatus(t("Copied!")); } }),
+        title: t("Click to copy"), onClick: async () => {
+          if (!tags) return;
+          if (await copyText(doc, tags)) setStatus(t("Copied!"), "ok");
+          else setStatus(t("Copy failed"), "error");
+        } }),
       el(doc, "div", { class: "mg-detail-facts" },
         active.factsOf(item).map((f) => el(doc, "div", { class: "mg-fact" }, [
           el(doc, "span", { class: "mg-fact-label", text: f.label }),
@@ -311,7 +308,14 @@ export function openGallery({ doc, adapters, favStore, random = Math.random, onA
     const item = key ? findItem(key) : null;
     const menu = el(doc, "div", { class: "mg-menu", role: "menu" }, [
       el(doc, "button", { class: "mg-menu-item", type: "button", "data-role": "mg-copy", text: t("Copy tags"),
-        onClick: () => { const tags = item ? active.tagsOf(item) : ""; if (tags && copyText(doc, tags)) setStatus(t("Copied!")); menu.remove(); } }),
+        onClick: async () => {
+          const tags = item ? active.tagsOf(item) : "";
+          if (tags) {
+            if (await copyText(doc, tags)) setStatus(t("Copied!"), "ok");
+            else setStatus(t("Copy failed"), "error");
+          }
+          menu.remove();
+        } }),
       el(doc, "button", { class: "mg-menu-item", type: "button", "data-role": "mg-clear", text: t("Clear selection"),
         onClick: () => { selectedKeys.delete(active.kind); menu.remove(); renderGrid(); } }),
     ]);
@@ -320,9 +324,15 @@ export function openGallery({ doc, adapters, favStore, random = Math.random, onA
     doc.addEventListener("pointerdown", closeMenu);
   }
 
+  function setStatus(text, kind = "") {
+    statusEl.textContent = text || "";
+    statusEl.className = "mg-status" + (kind ? ` is-${kind}` : "");
+  }
+
   function renderStatus() {
     const key = selectedKeys.get(active.kind);
-    statusEl.textContent = key ? t("Selected {count}", { count: 1 }) + `: ${findItem(key) ? active.titleOf(findItem(key)) : ""}` : t("No selection");
+    // one item is selected per kind (selectedKeys is a kind -> key map), so no count is shown
+    setStatus(key ? `${t("Selected")}: ${findItem(key) ? active.titleOf(findItem(key)) : ""}` : t("No selection"));
     applyBtn.disabled = !key;
   }
 

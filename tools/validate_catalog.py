@@ -120,6 +120,11 @@ def main():
         if p.get("back_layer"):
             check_image(p["back_layer"], f"{pid} back_layer")
 
+    used_slots = {p.get("slot") for p in pieces}
+    for slot in sorted(selectable):
+        if slot not in used_slots:
+            warnings.append(f"selectable slot '{slot}' has no pieces (the picker shows it empty)")
+
     oids = set()
     for o in outfits:
         oid = o.get("id", "<no id>")

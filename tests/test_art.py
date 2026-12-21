@@ -748,7 +748,9 @@ class PipelineTests(unittest.TestCase):
         for p in self.snap.pieces.values():
             Image.new("RGBA", (512, 1024), (255, 0, 255, 255)).save(os.path.join(self.root, "assets", p["layer"]))
         self.assertEqual(self.cli("import", "--prune"), 0, self.text())
-        self.assertIn("validate_catalog.py: 14 pieces, 4 outfits: 0 errors, 0 warnings", self.text())
+        # the validator must pass (exit 0 = no errors); warnings are count-agnostic, e.g. the
+        # synthetic catalog has no gloves pieces and the validator now says so
+        self.assertIn("validate_catalog.py: 14 pieces, 4 outfits: 0 errors", self.text())
         for pid in self.layers:
             self.assertGreater(self.piece_iou(pid), 0.97, pid)
         pieces = {p["id"]: p for p in jload(os.path.join(self.root, "data", "pieces.json"))}

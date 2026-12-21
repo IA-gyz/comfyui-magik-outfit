@@ -22,12 +22,13 @@ function makeEnv() {
   const applied = [];
   const favs = new Set();
   let groups = [{ id: "default", name: "Default Favorites", isSystem: true }];
+  const itemGroups = new Map(); // key -> groupIds
   const favStore = {
     isFav: (k) => favs.has(k),
     toggle: (k) => { favs.has(k) ? favs.delete(k) : favs.add(k); },
     groups: () => groups,
-    groupIdsOf: () => ["default"],
-    setGroups: () => {},
+    groupIdsOf: (k) => itemGroups.get(k) || ["default"],
+    setGroups: (k, ids) => { favs.add(k); itemGroups.set(k, ids.length ? ids : ["default"]); },
     addGroup: (name) => { const id = "g" + groups.length; groups = [...groups, { id, name }]; return id; },
   };
   const env = {
@@ -138,4 +139,42 @@ test("Esc closes without applying", { skip }, () => {
   env.doc.dispatchEvent(new env.doc.defaultView.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   assert.ok(!env.q(".mg-overlay"));
   assert.deepEqual(env.applied, []);
+});
+
+test("group chip on the Favorites rail filters the grid", { skip }, () => {
+  const env = makeEnv();
+  env.open();
+  const cozy = env.favStore.addGroup("Cozy");
+  env.favStore.setGroups("casual_01", [cozy]);
+  env.favStore.setGroups("school_01", ["default"]);
+  env.click(env.q('[data-rail="fav"]'));
+  assert.equal(env.qa(".mg-card").length, 2);
+  env.click(env.q('[data-role="mg-filters-toggle"]'));
+  env.click(env.q(`[data-group="${cozy}"]`));
+  assert.equal(env.qa(".mg-card").length, 1);
+  assert.equal(env.qa(".mg-card")[0].dataset.key, "casual_01");
+  // the active-filter chip shows and clears the group filter
+  assert.ok(env.q(".mg-chip-active"));
+  env.click(env.q(".mg-chip-active"));
+  assert.equal(env.qa(".mg-card").length, 2);
+});
+
+test("copy tags gives honest feedback: failure without a clipboard, success with one", { skip }, async () => {
+  const env = makeEnv();
+  env.open();
+  env.click(env.qa(".mg-card")[0].querySelector(".mg-info")); // open the detail panel
+  const tagsEl = env.q('[data-role="mg-tags"]');
+  // jsdom has no clipboard API and no execCommand: the copy must report failure, not throw
+  env.click(tagsEl);
+  await tick(); await tick();
+  assert.equal(env.q(".mg-status").textContent, "Copy failed");
+  assert.ok(env.q(".mg-status").className.includes("is-error"));
+  // with a working clipboard API: success
+  Object.defineProperty(env.doc.defaultView.navigator, "clipboard", {
+    value: { writeText: async () => {} }, configurable: true,
+  });
+  env.click(tagsEl);
+  await tick(); await tick();
+  assert.equal(env.q(".mg-status").textContent, "Copied!");
+  assert.ok(env.q(".mg-status").className.includes("is-ok"));
 });

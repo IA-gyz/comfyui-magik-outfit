@@ -41,10 +41,18 @@ _register_routes()
 
 
 def _image_tensor(img):
-    """PIL image -> torch tensor (1, H, W, C) float32 in [0, 1], as ComfyUI IMAGE outputs expect."""
+    """PIL image -> torch tensor (1, H, W, C) float32 in [0, 1], as ComfyUI IMAGE outputs expect.
+
+    The composite canvas is transparent RGBA; flatten it onto a neutral gray so the output
+    has no black background (transparent areas become ~0.5 instead of 0).
+    """
     import numpy as np
     import torch
-    arr = np.asarray(img.convert("RGB"), dtype=np.float32)[None] / 255.0
+    from PIL import Image
+    if img.mode != "RGBA":
+        img = img.convert("RGBA")
+    flat = Image.alpha_composite(Image.new("RGBA", img.size, (128, 128, 128, 255)), img).convert("RGB")
+    arr = np.asarray(flat, dtype=np.float32)[None] / 255.0
     return torch.from_numpy(arr)
 
 
@@ -89,6 +97,12 @@ def _register_prompt_handler():
         try:
             prompt = json_data.get("prompt")
             if not isinstance(prompt, dict):
+                return json_data
+            # this handler runs for every queued prompt: only touch extra_data/extra_pnginfo
+            # when some node actually needs a draw, never leave empty containers behind
+            if not any(isinstance(n, dict) and n.get("class_type") == "Magik.Outfit"
+                       and isinstance(n.get("inputs"), dict) and _truthy(n["inputs"].get("randomize"))
+                       for n in prompt.values()):
                 return json_data
             extra_data = json_data.setdefault("extra_data", {})
             if not isinstance(extra_data, dict):

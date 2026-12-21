@@ -2,7 +2,7 @@
 
 Pick a whole outfit on a neutral mannequin, swap any piece, and output the result as a STRING.
 
-Node: **Magik Outfit** (`Magik.Outfit`, category `Magik/Prompt`). Outputs: `outfit` (STRING), `image` (IMAGE, the mannequin wearing the picked outfit) and `selection` (STRING, the resolved `{slot: piece}` map as JSON).
+Node: **Magik Outfit** (`Magik.Outfit`, category `Magik/Prompt`). Outputs: `outfit` (STRING), `image` (IMAGE, the mannequin wearing the picked outfit, flattened onto a neutral gray background - transparent areas are mid-gray, not black) and `selection` (STRING, the resolved `{slot: piece}` map as JSON).
 Widgets: `format` (tags / natural / both), `separator` (`\n` and `\t` are converted), `prefix`,
 `random_source` (what the picker's Random button draws from: `catalog`, `attire` or `any`).
 `randomize` + `seed` make the node draw a random selection **at queue time**
@@ -20,7 +20,8 @@ Saved outfits go to `<ComfyUI user dir>/magik_outfit/`; extra pieces can be adde
 ## What is protected
 - A malformed entry in your hand-edited `pieces.json` / `outfits.json` is skipped and listed in the node's status
   line instead of breaking the catalog. A file that is not valid JSON is reported, never silently ignored, and
-  saving or deleting an outfit **refuses** to rewrite it (you would lose what you typed): fix or remove it first.
+  saving or deleting an outfit, or saving your my-presets, **refuses** to rewrite it (you would lose what you
+  typed): fix or remove it first.
 - `tools/make_placeholders.py` regenerates the placeholder art and **overwrites the catalog**. It records a
   fingerprint and refuses to run again once anything was edited or replaced (including by `art.py import`);
   `--force` overrides.
@@ -39,6 +40,8 @@ Saved outfits go to `<ComfyUI user dir>/magik_outfit/`; extra pieces can be adde
 ## Random sources
 The Random button draws from `random_source`:
 - `catalog` (default): a random outfit tile, respecting the search/style/favorites filters.
+  With the **Presets** or **My presets** tab open it draws from that tab's current filtered
+  list instead and applies it like clicking the card.
 - `attire`: one outfit drawn from the bundled Danbooru attire tag pools (`data/attire.json`,
   sections of the Danbooru "attire" tag-group wiki; data and generator from
   [Comfyui-Anima-Tools](https://github.com/nregret/Comfyui-Anima-Tools), MIT, (c) nregret).
@@ -50,11 +53,14 @@ The Random button draws from `random_source`:
 
 ## Presets browser
 `data/presets.json` holds 430 curated clothing presets (bilingual names, tags, categories,
-traits, preview image) from [Comfyui-Anima-Tools](https://github.com/nregret/Comfyui-Anima-Tools)
+traits, preview image) converted from [Comfyui-Anima-Tools](https://github.com/nregret/Comfyui-Anima-Tools)
 (MIT, (c) nregret). The picker's **Presets** tab browses them with search (name/tags, EN+ZH),
-category chips, sorting and paging; preview images are referenced from the author's CDN
-(jsDelivr `Dressing-doll` repo) rather than bundled. Clicking a preset maps its tags onto
-catalog pieces where possible (`preset_to_slot_map`) and tag-only slots otherwise.
+category chips, sorting and paging. Preview images are not bundled: they are referenced from
+the authors' repos via jsDelivr, pinned to immutable commits - 374 from
+[nregret/Dressing-doll](https://github.com/nregret/Dressing-doll), 56 from
+[hayde0096/Kisegaeningyou](https://github.com/hayde0096/Kisegaeningyou) (neither image repo
+ships a license file; see `NOTICE`). Clicking a preset maps its tags onto catalog pieces where
+possible (`preset_to_slot_map`) and tag-only slots otherwise.
 
 ## Favorites and My presets
 Favorites are stored on the server in `<user dir>/magik_outfit/favorites.json` (per kind
@@ -64,8 +70,10 @@ fails. Without a user directory it falls back to localStorage. The toolbar's Fav
 can narrow to one group.
 The **My presets** tab saves the current selection as a named tag preset
 (`<user dir>/magik_outfit/my_presets/my_presets.json`) with an optional cover image - uploaded
-as WebP (RIFF/WEBP magic checked, <= 4 MB, server-generated uuid name, unreferenced covers
-pruned on save). Clicking a preset applies its tags like a builtin preset.
+as WebP (RIFF/WEBP magic checked, <= 4 MB rejected before the body is read, server-generated
+uuid name). Unreferenced covers are pruned on save, except ones uploaded within the last 10
+minutes (another tab may be mid-upload). A save that fails rolls the picker back and reports
+the error. Clicking a preset applies its tags like a builtin preset.
 
 ## Gallery modal
 The **Gallery** button opens a full modal browser driven by an adapter contract
@@ -135,6 +143,9 @@ go through `web/i18n.js` (`t()` keyed by the English source, following the `Comf
 setting, zh translations included; model from Comfyui-Anima-Tools, MIT).
 CI (`.github/workflows/tests.yml`) runs the Python and node test suites on ubuntu and windows;
 `publish_action.yml` publishes to the Comfy registry when `pyproject.toml` changes.
+
+## Notices
+Third-party data, code and image credits, including license texts: see `NOTICE`.
 
 ## Tests
     python -m unittest discover -s tests -v          # Pillow, numpy, aiohttp (node tests use ComfyUI's comfy_api if present, else tests/stubs/)

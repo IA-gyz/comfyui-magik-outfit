@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import urllib.parse
 import uuid
 from collections import OrderedDict
@@ -25,6 +26,9 @@ ASSET_URL = "/magik/outfit/asset"
 FAVORITE_KINDS = ("outfit", "preset")
 COVER_NAME_RE = re.compile(r"^[0-9a-f]{32}\.webp$")
 COVER_MAX_BYTES = 4 * 1024 * 1024
+# a cover uploaded within this window survives a save that does not reference it:
+# another tab may be mid-upload and about to save the preset that uses it
+COVER_PRUNE_GRACE_SECONDS = 600
 
 
 class CatalogError(ValueError):
@@ -199,6 +203,9 @@ def parse_state(text):
     """Parse the hidden widget JSON -> (outfit_id | None, overrides dict).
 
     Tolerant: anything malformed yields an empty selection rather than an error.
+    The "v" format marker is deliberately ignored: an unknown or future version still
+    parses (the picker may be newer or older than the backend), so states stay readable
+    across version mismatches instead of silently dropping the user's selection.
     """
     try:
         data = json.loads(text) if isinstance(text, str) and text.strip() else {}
@@ -869,19 +876,27 @@ class Catalog:
         return merged
 
     # -- my presets (the user's own tag presets with optional covers)
-    def _my_presets_dir(self):
-        if not self.user_dir:
+    def _my_presets_dir(self, create=True):
+        if self.user_dir is None:
             return None
         path = os.path.join(self.user_dir, "my_presets")
-        os.makedirs(os.path.join(path, "covers"), exist_ok=True)
+        if create:  # read paths (GET routes) must not create directories as a side effect
+            os.makedirs(os.path.join(path, "covers"), exist_ok=True)
         return path
 
     def load_my_presets(self):
-        d = self._my_presets_dir()
+        d = self._my_presets_dir(create=False)
         if d is None:
             return {"available": False, "items": []}
-        data = _read_json(os.path.join(d, "my_presets.json"), {}) or {}
-        items_raw = data.get("items") if isinstance(data, dict) else None
+        path = os.path.join(d, "my_presets.json")
+        data = {}
+        if os.path.exists(path):
+            raw = _read_json(path, None)  # a broken file reads as None here and is reported, not hidden
+            if isinstance(raw, dict):
+                data = raw
+            else:
+                print("[Magik Outfit] warning: my_presets.json is not usable JSON; starting with an empty list")
+        items_raw = data.get("items")
         if not isinstance(items_raw, list):
             items_raw = []
         seen = set()
@@ -907,14 +922,22 @@ class Catalog:
                 clean.append(item)
         with self._lock:
             path = os.path.join(d, "my_presets.json")
+            existing = _read_json_strict(path, "your my_presets.json")  # refuse to clobber a broken file
+            if not isinstance(existing, dict):
+                raise CatalogError("your my_presets.json is not a JSON object; fix or remove it first")
             _write_json_atomic_with_backup(path, {"items": clean})
-            # covers are uploaded right before the save that references them: prune unreferenced ones
+            # covers are uploaded right before the save that references them: prune unreferenced
+            # ones, but spare anything inside the grace window (another tab may still be uploading)
             used = {it["cover"] for it in clean if it["cover"]}
             covers = os.path.join(d, "covers")
+            now = time.time()
             for name in os.listdir(covers):
                 if COVER_NAME_RE.match(name) and name not in used:
                     try:
-                        os.remove(os.path.join(covers, name))
+                        cover_path = os.path.join(covers, name)
+                        if now - os.path.getmtime(cover_path) < COVER_PRUNE_GRACE_SECONDS:
+                            continue
+                        os.remove(cover_path)
                     except OSError:
                         pass
         for it in clean:
@@ -935,7 +958,7 @@ class Catalog:
 
     def find_my_preset_cover(self, name):
         """Absolute path of a preset cover, or None. Guards against traversal."""
-        d = self._my_presets_dir()
+        d = self._my_presets_dir(create=False)
         if d is None or not isinstance(name, str) or not COVER_NAME_RE.match(name):
             return None
         root = os.path.realpath(os.path.join(d, "covers"))

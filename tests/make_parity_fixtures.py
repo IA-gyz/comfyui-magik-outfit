@@ -21,6 +21,7 @@ N_CASES = 800
 RAW_STATES = [
     "", "   ", "garbage", "[]", "42", "null", '{"outfit": 5, "overrides": []}',
     '{"v":1,"outfit":"school_01","overrides":{"top":"top_hoodie","legwear":null}}',
+    '{"v":999,"outfit":"school_01","overrides":{}}',  # the "v" marker is ignored, not enforced
     '{"outfit":"x","overrides":{"a":null,"b":"c","d":1,"e":["x"],"f":{"g":1}}}',
     '{"outfit":null,"overrides":{}}', '{"overrides":{"top":"top_tshirt"}}',
     '{"v":1,"outfit":null,"overrides":{"top":{"tags":"hoodie"},"bottom":null}}',

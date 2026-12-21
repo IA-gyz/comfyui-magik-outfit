@@ -7,6 +7,7 @@ import {
   serializeState,
 } from "./outfit_logic.js";
 import { t } from "./i18n.js";
+import { el } from "./dom.js";
 import { buildAdapters } from "./gallery_adapters.js";
 import { openGallery } from "./gallery_popup.js";
 
@@ -18,19 +19,6 @@ const SLOT_LABELS = { onepiece: () => t("One-piece") };
 export function slotLabel(slot) {
   if (Object.prototype.hasOwnProperty.call(SLOT_LABELS, slot)) return SLOT_LABELS[slot]();
   return slot.charAt(0).toUpperCase() + slot.slice(1);
-}
-
-function el(doc, tag, props = {}, children = []) {
-  const node = doc.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k === "class") node.className = v;
-    else if (k === "text") node.textContent = v;
-    else if (k.startsWith("on")) node.addEventListener(k.slice(2).toLowerCase(), v);
-    else node.setAttribute(k, v === true ? "" : String(v));
-  }
-  for (const c of [].concat(children)) if (c) node.append(c);
-  return node;
 }
 
 // Loads each URL once and remembers it, but only the most recently used `limit` images (a big catalog
@@ -280,15 +268,15 @@ export function createOutfitUI(deps) {
   const statusEl = el(doc, "div", { class: "mo-status" });
   const browser = el(doc, "div", { class: "mo-browser" }, [tabsEl, toolbar, myFormEl, gridEl, pagerEl]);
 
-  function setTab(t) {
-    if (t === "presets" && !(catalog?.presets?.length)) return;
-    if (t === "my" && !myPresetsOk) return;
-    tab = t;
+  function setTab(tabId) {  // not "t": that name would shadow the t() translator
+    if (tabId === "presets" && !(catalog?.presets?.length)) return;
+    if (tabId === "my" && !myPresetsOk) return;
+    tab = tabId;
     page = 0;
     tabOutfits.classList.toggle("is-on", tab === "outfits");
     tabPresets.classList.toggle("is-on", tab === "presets");
     tabMy.classList.toggle("is-on", tab === "my");
-    searchEl.placeholder = tab === "outfits" ? "Search outfits…" : "Search presets…";
+    searchEl.placeholder = tab === "outfits" ? t("Search outfits…") : t("Search presets…");
     renderStyles();
     renderGrid();
   }
@@ -333,9 +321,12 @@ export function createOutfitUI(deps) {
         return;
       }
     }
-    if (tab === "presets") {
+    if (tab === "presets" || tab === "my") {
       const list = currentList();
-      if (list.length) applyPreset(list[Math.floor(random() * list.length)]);
+      if (list.length) {
+        const p = list[Math.floor(random() * list.length)];
+        applyPreset(p, tab === "my" ? `my:${p.id}` : `preset:${p.id}`);
+      }
       return;
     }
     const list = filterOutfits(catalog.outfits, { query, style: styleFilter, favorites: favOnly ? favorites : null });
@@ -539,7 +530,7 @@ export function createOutfitUI(deps) {
       el(doc, "span", { class: "mo-tile-label", text: p.name }),
       el(doc, "button", {
         class: "mo-fav" + (isFav ? " is-on" : ""), type: "button", "data-fav": favKey, text: isFav ? "★" : "☆",
-        title: isFav ? "Remove from favorites" : "Add to favorites", "aria-pressed": String(isFav),
+        title: isFav ? t("Remove from favorites") : t("Add to favorites"), "aria-pressed": String(isFav),
         onClick: (e) => { e.stopPropagation(); toggleFavorite(favKey); },
       }),
     ]);
@@ -586,10 +577,18 @@ export function createOutfitUI(deps) {
     ]);
   }
 
-  async function saveMyPresetsNow() {
-    if (!saveMyPresets) return;
-    const res = await saveMyPresets(myPresets.map(({ cover_url, ...rest }) => rest)).catch(() => null);
-    if (res?.items) myPresets = res.items;
+  // Mirrors persistFavorites: optimistic commit; on failure roll back to the snapshot and
+  // let the caller report the error (a failed save must never look like a success).
+  async function persistMyPresets(snapshot) {
+    if (!saveMyPresets) return { ok: true };  // local-only mode: nothing to sync
+    let err = null;
+    const res = await saveMyPresets(myPresets.map(({ cover_url, ...rest }) => rest)).catch((e) => { err = e; return null; });
+    if (res?.items) {
+      myPresets = res.items;
+      return { ok: true };
+    }
+    myPresets = snapshot;
+    return { ok: false, msg: err?.message || "" };
   }
 
   async function doSaveMyPreset() {
@@ -612,8 +611,17 @@ export function createOutfitUI(deps) {
         if (blob) cover = await uploadMyPresetCover(blob);
       } catch { cover = null; }  // a failed cover upload still saves the preset
     }
-    myPresets = [...myPresets, { id: `mp_${Date.now().toString(36)}${Math.floor(random() * 1e6).toString(36)}`, name, tags, cover }];
-    await saveMyPresetsNow();
+    const snapshot = myPresets;
+    // cover_url mirrors the server-derived form (outfit_core.save_my_presets) so the optimistic
+    // item renders its cover like any stored one; persistMyPresets strips it again before sending.
+    myPresets = [...myPresets, { id: `mp_${Date.now().toString(36)}${Math.floor(random() * 1e6).toString(36)}`, name, tags, cover,
+      cover_url: cover ? `/magik/outfit/mypresets/cover/${cover}` : null }];
+    const res = await persistMyPresets(snapshot);
+    if (!res.ok) {
+      setStatus(t("Could not save the preset: {msg}", { msg: res.msg }), "error");
+      renderGrid();
+      return;
+    }
     myPresetNameEl.value = "";
     myPresetCoverEl.value = "";
     setStatus(t("Saved preset “{name}”.", { name }), "ok");
@@ -621,9 +629,14 @@ export function createOutfitUI(deps) {
   }
 
   async function removeMyPreset(id) {
+    const snapshot = myPresets;
     myPresets = myPresets.filter((p) => p.id !== id);
-    await saveMyPresetsNow();
     renderGrid();
+    const res = await persistMyPresets(snapshot);
+    if (!res.ok) {
+      setStatus(t("Could not remove the preset: {msg}", { msg: res.msg }), "error");
+      renderGrid();
+    }
   }
 
   function makeTile(o) {
@@ -639,7 +652,7 @@ export function createOutfitUI(deps) {
       el(doc, "span", { class: "mo-tile-label", text: o.label }),
       el(doc, "button", {
         class: "mo-fav" + (isFav ? " is-on" : ""), type: "button", "data-fav": o.id, text: isFav ? "★" : "☆",
-        title: isFav ? "Remove from favorites" : "Add to favorites", "aria-pressed": String(isFav),
+        title: isFav ? t("Remove from favorites") : t("Add to favorites"), "aria-pressed": String(isFav),
         onClick: (e) => { e.stopPropagation(); toggleFavorite(o.id); },
       }),
     ]);
@@ -757,6 +770,8 @@ export function createOutfitUI(deps) {
       } catch { data = null; }
       alphaCache.set(url, data);
       if (alphaCache.size > ALPHA_CACHE_MAX) alphaCache.delete(alphaCache.keys().next().value);
+    } else {
+      alphaCache.delete(url); alphaCache.set(url, data);  // LRU: a hit counts as recent use, like the image loader
     }
     if (!data) return 255;
     return data[Math.floor(y) * catalog.canvas[0] + Math.floor(x)] ?? 0;

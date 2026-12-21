@@ -18,7 +18,8 @@ const SCHOOL_TAGS = "school uniform, white shirt, collared shirt, pleated skirt,
 const SCHOOL_HOODIE_TAGS = "hoodie, pleated skirt, navy skirt, black kneehighs, loafers, neck ribbon";
 
 function makeEnv({ canSave = true, alpha = 255, favorites = null, confirm = true, random = () => 0,
-                   fetchFails = false, imageDelay = () => 0, imageFails = () => false, mutate = null } = {}) {
+                   fetchFails = false, imageDelay = () => 0, imageFails = () => false, mutate = null,
+                   myPresets = null, coverName = null, holdMyPresetSave = null } = {}) {
   const dom = new JSDOM("<!doctype html><body></body>", { pretendToBeVisual: true });
   const { window } = dom;
   const doc = window.document;
@@ -51,6 +52,7 @@ function makeEnv({ canSave = true, alpha = 255, favorites = null, confirm = true
   const env = {
     window, doc, catalog, alpha, ctxs,
     changes: [], saves: [], deletes: [], fetches: [], storageSets: [],
+    myPresetSaves: [], myPresetSaveError: null, holdMyPresetSave, coverUploads: [],
     options: { format: "tags", separator: ", ", prefix: "" },
   };
 
@@ -77,6 +79,15 @@ function makeEnv({ canSave = true, alpha = 255, favorites = null, confirm = true
       env.catalog.outfits = env.catalog.outfits.filter((o) => o.id !== id);
       return { ok: true };
     },
+    fetchMyPresets: myPresets ? async () => ({ available: true, items: structuredClone(myPresets) }) : null,
+    saveMyPresets: myPresets ? async (items) => {
+      env.myPresetSaves.push(structuredClone(items));
+      if (env.myPresetSaveError) throw new Error(env.myPresetSaveError);
+      if (env.holdMyPresetSave) await env.holdMyPresetSave;
+      // mirrors the server: cover_url is derived from cover and never sent by the client
+      return { available: true, items: items.map((it) => ({ ...it, cover_url: it.cover ? `/magik/outfit/mypresets/cover/${it.cover}` : null })) };
+    } : null,
+    uploadMyPresetCover: coverName ? async (blob) => { env.coverUploads.push(blob); return coverName; } : null,
     loadImage: async (url) => {
       const d = imageDelay(url);
       if (d) await tick(d);
@@ -531,4 +542,112 @@ test("image loader: caches, evicts least-recently-used, does not cache failures,
   const before = loads.length;
   await load("a");
   assert.equal(loads.length, before + 1, "clear() forgets everything");
+});
+
+test("my presets: a failed save rolls back and reports the error, not a false success", { skip }, async () => {
+  const env = await ready({ myPresets: [{ id: "mp_1", name: "Existing", tags: "hoodie", cover_url: null }] });
+  env.click(env.tile("school_01")); // the save needs something selected
+  await settle();
+  env.click(env.q('[data-role="tab-my"]'));
+  await settle();
+  env.q('[data-role="mypreset-name"]').value = "New look";
+  env.myPresetSaveError = "server said no";
+  env.click(env.q('[data-action="save-mypreset"]'));
+  await settle();
+  const status = env.q(".mo-status");
+  assert.match(status.textContent, /Could not save the preset/);
+  assert.match(status.textContent, /server said no/);
+  assert.ok(status.className.includes("is-error"));
+  assert.equal(env.qa(".mo-mypreset").length, 1); // rolled back: only the existing card
+  assert.equal(env.q('[data-role="mypreset-name"]').value, "New look"); // kept for a retry
+});
+
+test("my presets: a successful save confirms and clears the form", { skip }, async () => {
+  const env = await ready({ myPresets: [] });
+  env.click(env.tile("school_01"));
+  await settle();
+  env.click(env.q('[data-role="tab-my"]'));
+  await settle();
+  env.q('[data-role="mypreset-name"]').value = "New look";
+  env.click(env.q('[data-action="save-mypreset"]'));
+  await settle();
+  assert.equal(env.qa(".mo-mypreset").length, 1);
+  assert.match(env.q(".mo-status").textContent, /Saved preset/);
+  assert.equal(env.q('[data-role="mypreset-name"]').value, "");
+  assert.equal(env.myPresetSaves.length, 1);
+  assert.equal(env.myPresetSaves[0][0].name, "New look");
+});
+
+test("my presets: a failed delete rolls back", { skip }, async () => {
+  const env = await ready({ myPresets: [{ id: "mp_1", name: "Existing", tags: "hoodie", cover_url: null }] });
+  env.click(env.q('[data-role="tab-my"]'));
+  await settle();
+  env.myPresetSaveError = "server said no";
+  env.click(env.q('[data-del-preset="mp_1"]'));
+  await settle();
+  assert.equal(env.qa(".mo-mypreset").length, 1); // still there after the rollback
+  assert.match(env.q(".mo-status").textContent, /Could not remove the preset/);
+});
+
+test("random draws from the open tab: My presets and Presets", { skip }, async () => {
+  const presets = [
+    { id: "mp_a", name: "Look A", tags: "hoodie, pleated skirt", cover_url: null },
+    { id: "mp_b", name: "Look B", tags: "school uniform", cover_url: null },
+  ];
+  const env = await ready({ myPresets: presets, random: () => 0 });
+  const idx = L.indexCatalog(env.catalog);
+  env.click(env.q('[data-role="tab-my"]'));
+  await settle();
+  env.click(env.action("random"));
+  // a my-preset is applied (not a catalog outfit), with its own favorite key
+  assert.deepEqual(env.lastState(), { v: 1, outfit: null,
+    overrides: L.presetToSlotMap(presets[0], idx.pieces, env.catalog.attire) });
+  assert.ok(Object.keys(env.lastState().overrides).length, "the drawn preset resolves to real pieces");
+  // the Presets tab keeps drawing builtin presets
+  env.click(env.q('[data-role="tab-presets"]'));
+  await settle();
+  env.click(env.action("random"));
+  const p0 = env.catalog.presets[0];
+  assert.deepEqual(env.lastState(), { v: 1, outfit: null,
+    overrides: L.presetToSlotMap(p0, idx.pieces, env.catalog.attire) });
+});
+
+test("my presets: a fresh cover shows on the optimistic card, and cover_url is never sent", { skip }, async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const env = await ready({ myPresets: [], coverName: "cover123.webp", holdMyPresetSave: gate });
+  // jsdom cannot decode a real file: stub the browser APIs the cover-upload path touches
+  const origBitmap = globalThis.createImageBitmap;
+  globalThis.createImageBitmap = async () => ({ width: 640, height: 480 });
+  env.window.HTMLCanvasElement.prototype.toBlob = function (cb) { cb({ size: 123 }); };
+  Object.defineProperty(env.q('[data-role="mypreset-cover"]'), "files", { value: [{ name: "cover.webp" }], configurable: true });
+  try {
+    env.click(env.tile("school_01"));
+    await settle();
+    env.click(env.q('[data-role="tab-my"]'));
+    await settle();
+    env.q('[data-role="mypreset-name"]').value = "Covered look";
+    env.click(env.q('[data-action="save-mypreset"]'));
+    await settle();  // cover uploaded; the save itself is still pending on the gate
+    assert.equal(env.coverUploads.length, 1);
+    // render the pending optimistic list (e.g. the user switches tabs and back): the cover
+    // must already be there, in the server-derived URL form
+    env.click(env.q('[data-role="tab-outfits"]'));
+    await settle();
+    env.click(env.q('[data-role="tab-my"]'));
+    await settle();
+    const img = env.q(".mo-mypreset img");
+    assert.ok(img, "the optimistic card shows its cover before the round-trip");
+    assert.equal(img.getAttribute("src"), "/magik/outfit/mypresets/cover/cover123.webp");
+    release();
+    await settle();
+    // the server's canonical items take over; same cover, and the payload kept just `cover`
+    assert.equal(env.q(".mo-mypreset img").getAttribute("src"), "/magik/outfit/mypresets/cover/cover123.webp");
+    assert.equal(env.myPresetSaves[0][0].cover, "cover123.webp");
+    assert.equal("cover_url" in env.myPresetSaves[0][0], false);
+  } finally {
+    if (origBitmap === undefined) delete globalThis.createImageBitmap;
+    else globalThis.createImageBitmap = origBitmap;
+    release();
+  }
 });

@@ -4,6 +4,12 @@
   GET  /magik/outfit/asset/{source}/{path}    layer / tile / base images
   POST /magik/outfit/save_outfit              {label, pieces, style?, prefix?}
   POST /magik/outfit/delete_outfit            {id}   (user outfits only)
+  GET  /magik/outfit/favorites                favorites (groups + items per kind)
+  POST /magik/outfit/favorites                merge {kind: {groups?, items?}}
+  GET  /magik/outfit/mypresets                the user's own tag presets
+  POST /magik/outfit/mypresets                replace with {items: [...]}
+  POST /magik/outfit/mypresets/cover          upload a WebP cover (raw body, <= 4 MB)
+  GET  /magik/outfit/mypresets/cover/{name}   a stored cover
 
 add_routes() takes any aiohttp RouteTableDef-like object (PromptServer.instance.routes
 in ComfyUI) so the routes can be tested against a plain aiohttp app.
@@ -13,9 +19,9 @@ import asyncio
 from aiohttp import web
 
 try:  # package import (inside ComfyUI) or flat import (tests / tools)
-    from .outfit_core import CatalogError
+    from .outfit_core import COVER_MAX_BYTES, CatalogError
 except ImportError:
-    from outfit_core import CatalogError
+    from outfit_core import COVER_MAX_BYTES, CatalogError
 
 
 def _error(message, status=400):
@@ -124,7 +130,13 @@ def add_routes(routes, catalog):
 
     @routes.post("/magik/outfit/mypresets/cover")
     async def post_mypreset_cover(request):
-        data = await request.read()
+        # reject oversize bodies before reading them (chunked uploads have no Content-Length)
+        length = request.headers.get("Content-Length")
+        if length is not None and length.isdigit() and int(length) > COVER_MAX_BYTES:
+            return _error("expected a WebP image up to 4 MB", 413)
+        data = await request.content.read(COVER_MAX_BYTES + 1)
+        if len(data) > COVER_MAX_BYTES:
+            return _error("expected a WebP image up to 4 MB", 413)
         loop = asyncio.get_running_loop()
         try:
             name = await loop.run_in_executor(None, lambda: catalog.save_my_preset_cover(data))

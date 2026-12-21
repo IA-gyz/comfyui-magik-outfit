@@ -54,7 +54,9 @@ class Image(_Type):
 class Schema:
     def __init__(self, *, node_id, inputs=None, outputs=None, **kwargs):
         self.node_id = node_id
-        self.inputs = [i for i in (inputs or []) if not getattr(i, "optional", False)]
+        # the real Schema keeps every input: optional=True only means "need not be connected",
+        # not "absent from the schema" (verified against comfy_api/latest/_io.py)
+        self.inputs = list(inputs or [])
         self.outputs = list(outputs or [])
         for key, value in kwargs.items():
             setattr(self, key, value)
